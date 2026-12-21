@@ -150,6 +150,7 @@ dialog form{display:grid;gap:14px}
 {
 /* Nombre de la app: cámbialo aquí y en <title> */
 const APP_NAME = 'Cerno Simple';
+const APP_VERSION = 3;
 const KEY = 'cerno-simple.v1';
 
 const $ = s => document.querySelector(s);
@@ -362,7 +363,8 @@ const views = {
           <div class="acts"><button id="bkCal">Agregar a mi calendario</button></div>
           <p class="err" id="bkMsg" style="margin-top:10px"></p>
         </section>
-      </div>`;
+      </div>
+      <p class="muted" style="text-align:center;font-size:13px;margin:18px 0 0">${esc(APP_NAME)} · versión ${APP_VERSION}</p>`;
   }
 };
 
@@ -547,7 +549,13 @@ addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 function banner(t) { const b = $('#banner'); b.textContent = t; b.style.display = t ? 'block' : 'none'; }
 document.title = APP_NAME; $('#appName').textContent = APP_NAME;
 render();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // Si llega una versión nueva de la app, recarga una vez para mostrarla.
+  const habiaVersion = !!navigator.serviceWorker.controller;
+  let recargada = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (habiaVersion && !recargada) { recargada = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+}
 if (!storageOk) banner('Este navegador no permite guardar datos. Ábrelo en Safari o Chrome normal (no en modo incógnito).');
 }
 </script>
