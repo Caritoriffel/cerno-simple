@@ -106,6 +106,9 @@ dialog form{display:grid;gap:14px}
 .ln{display:block;line-height:1.2}.ln+.ln{margin-top:8px}
 .kpi .big .ln{font-size:inherit;color:inherit}
 .cnum .ln+.ln{margin-top:4px}
+.est .row strong{white-space:nowrap;flex:none}
+.est .tot{border-top:2px solid var(--pri);font-weight:700}
+.back{display:inline-flex;align-items:center;min-height:44px;color:var(--pri);font-weight:600;text-decoration:none}
 .fab{display:none}
 @media(max-width:700px){
   header nav{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--card);border-top:1px solid var(--line);justify-content:space-around;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
@@ -114,7 +117,7 @@ dialog form{display:grid;gap:14px}
   .hello .acts{display:none}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.kpi{padding:14px}.kpi .big{font-size:21px}
   .fab{display:flex;position:fixed;right:12px;bottom:calc(78px + env(safe-area-inset-bottom));z-index:6;gap:8px}
-  .fab button{box-shadow:0 6px 18px #63248355}
+  .fab button{box-shadow:0 6px 18px #63248355}.en-cuenta .fab{display:none}
   table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:6.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6em;margin-inline-start:-6.5em;color:var(--muted)}.stack td:empty{display:none}td.n{text-align:start}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -150,7 +153,7 @@ dialog form{display:grid;gap:14px}
 {
 /* Nombre de la app: cámbialo aquí y en <title> */
 const APP_NAME = 'Cerno Simple';
-const APP_VERSION = 3;
+const APP_VERSION = 4;
 const KEY = 'cerno-simple.v1';
 
 const $ = s => document.querySelector(s);
@@ -219,12 +222,10 @@ let filtroPagos = '', filtroGastos = '', mesGastos = '', chartCur = '';
 
 /* ---------- cálculos ---------- */
 const cliente = id => S.clientes.find(c => c.id === id);
+const hastaDe = a => a.fin && a.fin < today() ? a.fin : today();
+const mesesDe = a => !a.inicio || a.inicio > today() ? 0 : monthsIncl(ym(a.inicio), ym(hastaDe(a)));
 function acordadoHastaHoy(a) {
-  if (a.tipo === 'mensual') {
-    if (!a.inicio || a.inicio > today()) return 0;
-    const fin = a.fin && a.fin < today() ? a.fin : today();
-    return num(a.monto) * monthsIncl(ym(a.inicio), ym(fin));
-  }
+  if (a.tipo === 'mensual') return num(a.monto) * mesesDe(a);
   return a.inicio && a.inicio > today() ? 0 : num(a.monto);
 }
 function saldoCliente(id) {
@@ -237,6 +238,91 @@ const owed = m => ({ local: Math.max(0, m.local), usd: Math.max(0, m.usd) });
 const weight = m => m.local + m.usd * (rate() || 1000);
 /* moneda en que suele pagar un cliente: la de su acuerdo más reciente */
 const clientCur = id => { const a = S.acuerdos.filter(x => x.clienteId === id).sort((a, b) => (b.inicio || '').localeCompare(a.inicio || ''))[0]; return a ? cur(a) : 'local'; };
+
+/* ---------- estado de cuenta de un cliente ---------- */
+const fechaCorta = f => f ? `${+f.slice(8, 10)} ${MESES[+f.slice(5, 7) - 1]} ${f.slice(0, 4)}` : 'sin fecha';
+const fechaLarga = f => `${+f.slice(8, 10)} de ${MESESL[+f.slice(5, 7) - 1]} de ${f.slice(0, 4)}`;
+/* los mismos datos para la pantalla y para el PDF; las notas del cliente son privadas y no se incluyen */
+function estadoCuenta(id) {
+  const c = cliente(id), s = saldoCliente(id), porFecha = k => (a, b) => (a[k] || '').localeCompare(b[k] || '');
+  const acuerdos = S.acuerdos.filter(a => a.clienteId === id).sort(porFecha('inicio')).map(a => {
+    const k = cur(a), n = mesesDe(a), futuro = a.inicio && a.inicio > today();
+    const detalle = futuro ? `${fmt(num(a.monto), k)}${a.tipo === 'mensual' ? ' por mes' : ''} · empieza el ${fechaCorta(a.inicio)}`
+      : a.tipo === 'mensual' ? `${fmt(num(a.monto), k)} por mes × ${n} ${n === 1 ? 'mes' : 'meses'} (${n > 1 ? ymLabel(ym(a.inicio)) + ' a ' + ymLabel(ym(hastaDe(a))) : ymLabel(ym(a.inicio || today()))})`
+      : `Pago único · ${fechaCorta(a.inicio)}`;
+    return { titulo: a.descripcion || 'Acuerdo', detalle, monto: fmt(acordadoHastaHoy(a), k) };
+  });
+  const pagos = S.pagos.filter(p => p.clienteId === id).sort(porFecha('fecha')).map(p => ({ titulo: fechaCorta(p.fecha), detalle: p.nota || '', monto: fmt(num(p.monto), cur(p)) }));
+  const saldos = CURS.filter(k => nz(s.pendiente[k])).map(k => ({ debe: s.pendiente[k] > 0, texto: s.pendiente[k] > 0 ? 'Debe' : 'A favor del cliente', monto: fmt(Math.abs(s.pendiente[k]), k) }));
+  if (!saldos.length) saldos.push({ debe: false, texto: 'Está al día', monto: fmt(0) });
+  return { c, acuerdos, pagos, saldos, acordado: fmtM(s.acordado), pagado: fmtM(s.pagado), fecha: fechaLarga(today()), negocio: S.ajustes.negocio || '' };
+}
+
+/* PDF hecho a mano (tamaño carta, letra Helvetica): funciona sin internet y sin librerías */
+function pdfCuenta(e) {
+  const W = 612, H = 792, X = 56, R = W - X, ctx = document.createElement('canvas').getContext('2d');
+  const ancho = (t, z, b) => { ctx.font = `${b ? 'bold ' : ''}100px Helvetica, Arial, sans-serif`; return ctx.measureText(t).width * z / 100; };
+  const ESP = { '€': 128, '…': 133, '‘': 145, '’': 146, '“': 147, '”': 148, '•': 149, '–': 150, '—': 151 };
+  const limpio = t => [...String(t).normalize('NFC')].filter(ch => ESP[ch] || (ch >= ' ' && ch <= '~') || (ch >= '\u00a0' && ch <= '\u00ff')).join('').trim();
+  const cod = t => [...t].map(ch => { const n = ESP[ch] || ch.charCodeAt(0); return n > 126 || '()\\'.includes(ch) ? '\\' + n.toString(8).padStart(3, '0') : ch; }).join('');
+  const NEG = '0.114 0.114 0.106', GRIS = '0.408 0.408 0.475', MOR = '0.388 0.141 0.514';
+  const pags = [[]]; let y = H - 64;
+  const out = o => pags[pags.length - 1].push(o);
+  const txt = (t, x, z, o = {}) => { t = limpio(t); if (o.der) x -= ancho(t, z, o.b); out(`BT /${o.b ? 'F2' : 'F1'} ${z} Tf ${o.c || NEG} rg ${x.toFixed(2)} ${y.toFixed(2)} Td (${cod(t)}) Tj ET`); };
+  const linea = (c = '0.89 0.89 0.92', g = 1) => out(`${c} RG ${g} w ${X} ${y.toFixed(2)} m ${R} ${y.toFixed(2)} l S`);
+  const cabe = h => { if (y - h < 56) { pags.push([]); y = H - 64; } };
+  const partir = (t, z, max, b) => {
+    const ls = ['']; 
+    for (let w of limpio(t).split(/\s+/)) {
+      while (ancho(w, z, b) > max) { let n = w.length; while (n > 1 && ancho(w.slice(0, n), z, b) > max) n--; if (ls[ls.length - 1]) ls.push(''); ls[ls.length - 1] = w.slice(0, n); ls.push(''); w = w.slice(n); }
+      const u = ls[ls.length - 1], j = u ? u + ' ' + w : w;
+      if (ancho(j, z, b) > max) ls.push(w); else ls[ls.length - 1] = j;
+    }
+    return ls.filter(Boolean);
+  };
+  const filas = (titulo, lista, vacio, total) => {
+    cabe(90); y -= 34; txt(titulo, X, 13, { b: 1, c: MOR }); y -= 10; linea(MOR, 1.2);
+    if (!lista.length) { y -= 20; txt(vacio, X, 11, { c: GRIS }); }
+    for (const f of lista) {
+      const max = R - X - ancho(limpio(f.monto), 11, 1) - 20, t = partir(f.titulo, 11, max, 1), d = f.detalle ? partir(f.detalle, 10, max) : [];
+      cabe(18 + (t.length + d.length) * 14); y -= 18;
+      txt(f.monto, R, 11, { b: 1, der: 1 });
+      t.forEach((l, i) => { if (i) y -= 14; txt(l, X, 11, { b: 1 }); });
+      d.forEach(l => { y -= 14; txt(l, X, 10, { c: GRIS }); });
+      y -= 9; linea();
+    }
+    cabe(24); y -= 18; txt(total[0], X, 11, { b: 1 }); txt(total[1], R, 11, { b: 1, der: 1 });
+  };
+  if (e.negocio) { txt(e.negocio, X, 12, { b: 1, c: MOR }); y -= 28; }
+  txt('Estado de cuenta', X, 22, { b: 1 }); y -= 22;
+  for (const l of partir(e.c.nombre, 13, R - X, 1)) { txt(l, X, 13, { b: 1 }); y -= 17; }
+  txt('Al ' + e.fecha, X, 11, { c: GRIS });
+  filas('Acuerdos', e.acuerdos, 'Sin acuerdos registrados.', ['Total acordado a la fecha', e.acordado]);
+  filas('Pagos recibidos', e.pagos, 'Sin pagos registrados.', ['Total pagado', e.pagado]);
+  cabe(50 + e.saldos.length * 26); y -= 26; linea(MOR, 1.2);
+  for (const s of e.saldos) { y -= 26; txt(s.texto + (s.debe ? ' al día de hoy' : ''), X, 15, { b: 1, c: MOR }); txt(s.monto, R, 17, { b: 1, der: 1, c: MOR }); }
+
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${pags.length} /Kids [${pags.map((_, i) => `${5 + i * 2} 0 R`).join(' ')}] >>`,
+    ...['Helvetica', 'Helvetica-Bold'].map(f => `<< /Type /Font /Subtype /Type1 /BaseFont /${f} /Encoding /WinAnsiEncoding >>`)];
+  pags.forEach((ops, i) => {
+    if (pags.length > 1) { y = 34; pags[i].push(`BT /F1 9 Tf ${GRIS} rg ${X} 34 Td (${cod(`Página ${i + 1} de ${pags.length}`)}) Tj ET`); }
+    const c = ops.join('\n');
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${6 + i * 2} 0 R >>`, `<< /Length ${c.length} >>\nstream\n${c}\nendstream`);
+  });
+  let pdf = '%PDF-1.4\n'; const pos = [];
+  objs.forEach((o, i) => { pos.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${pos.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new Blob([pdf], { type: 'application/pdf' });
+}
+async function compartirCuenta(id) {
+  const e = estadoCuenta(id), slug = e.c.nombre.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'cliente';
+  const blob = pdfCuenta(e), nombre = `estado-de-cuenta-${slug}-${today()}.pdf`, file = new File([blob], nombre, { type: 'application/pdf' });
+  if (matchMedia('(pointer:coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (x) { if (x.name === 'AbortError') return; }
+  }
+  bajar(blob, nombre);
+}
 
 /* ---------- vistas ---------- */
 const views = {
@@ -290,6 +376,22 @@ const views = {
       </div>`;
   },
 
+  cuenta() {
+    const id = location.hash.split('/')[1], volver = '<a class="back" href="#clientes">‹ Clientes</a>';
+    if (!cliente(id)) return volver + '<div class="empty">Ese cliente ya no existe.</div>';
+    const e = estadoCuenta(id);
+    const filas = (l, vacio) => l.map(f => `<div class="row" style="flex-wrap:nowrap;align-items:start"><div style="overflow-wrap:anywhere">${esc(f.titulo)}${f.detalle ? `<div class="muted" style="font-size:13px">${esc(f.detalle)}</div>` : ''}</div><strong>${esc(f.monto)}</strong></div>`).join('') || `<p class="muted">${vacio}</p>`;
+    return `${volver}
+      <div class="hello"><div><h1>Estado de cuenta</h1><p><strong style="color:var(--ink)">${esc(e.c.nombre)}</strong> · al ${esc(e.fecha)}</p></div></div>
+      <div class="kpis">${e.saldos.map(s => `<div class="kpi ${s.debe ? 'owe' : ''}"><span>${esc(s.texto)}${s.debe ? ' al día de hoy' : ''}</span><div class="big"${s.debe ? '' : ' style="color:var(--ok)"'}>${esc(s.monto)}</div></div>`).join('')}</div>
+      <div class="acts" style="margin-bottom:16px"><button class="pri" data-pdf="${esc(id)}">Compartir PDF</button><button data-new="pago" data-cliente="${esc(id)}">+ Pago</button></div>
+      <div class="grid2 est">
+        <section class="card"><h2>Acuerdos</h2>${filas(e.acuerdos, 'Sin acuerdos todavía.')}<div class="row tot"><span>Acordado a hoy</span><strong>${esc(e.acordado)}</strong></div></section>
+        <section class="card"><h2>Pagos recibidos</h2>${filas(e.pagos, 'Sin pagos todavía.')}<div class="row tot"><span>Total pagado</span><strong>${esc(e.pagado)}</strong></div></section>
+      </div>
+      <p class="note">El PDF incluye las notas de los pagos. El contacto y las notas del cliente no aparecen.</p>`;
+  },
+
   clientes() {
     const head = `<div class="tools"><h1 style="flex:1">Clientes</h1><button class="pri" data-new="cliente">+ Nuevo cliente</button></div>`;
     if (!S.clientes.length) return head + `<div class="empty">Todavía no tienes clientes. Agrega el primero.</div>`;
@@ -300,7 +402,7 @@ const views = {
       return `<article class="card">
         <div class="chead">
           <div class="who"><div class="av">${esc(initials(c.nombre))}</div><div><h3>${esc(c.nombre)}</h3>${c.contacto ? `<div class="muted" style="font-size:14px">${esc(c.contacto)}</div>` : ''}${c.notas ? `<div class="muted" style="font-size:14px;margin-top:2px">${esc(c.notas)}</div>` : ''}</div></div>
-          <div class="acts"><button class="sm" data-new="acuerdo" data-cliente="${esc(c.id)}">+ Acuerdo</button><button class="sm" data-new="pago" data-cliente="${esc(c.id)}">+ Pago</button><button class="sm" data-edit="clientes" data-id="${esc(c.id)}">Editar</button></div>
+          <div class="acts"><button class="sm" data-new="acuerdo" data-cliente="${esc(c.id)}">+ Acuerdo</button><button class="sm" data-new="pago" data-cliente="${esc(c.id)}">+ Pago</button><button class="sm" data-edit="clientes" data-id="${esc(c.id)}">Editar</button><button class="sm" data-cuenta="${esc(c.id)}">Estado de cuenta</button></div>
         </div>
         <div class="cnum"><div><span>Acordado a hoy</span><b>${linesM(s.acordado)}</b></div><div><span>Pagado</span><b>${linesM(s.pagado)}</b></div><div><span>Pendiente</span><b>${pend}</b></div></div>
         ${ags.length ? ags.map(a => `<div class="ag"><div>${esc(a.descripcion || 'Acuerdo')}<span class="tag">${a.tipo === 'mensual' ? 'mensual' : 'pago único'}</span>${cur(a) === 'usd' ? '<span class="tag usd">usd</span>' : ''}<div class="muted" style="font-size:13px">${a.tipo === 'mensual' ? `desde ${esc(a.inicio || '?')}${a.fin ? ' hasta ' + esc(a.fin) : ''}` : esc(a.inicio || '')}</div></div><div class="acts" style="align-items:center"><strong>${esc(fmt(num(a.monto), cur(a)))}${a.tipo === 'mensual' ? '/mes' : ''}</strong><button class="sm" data-edit="acuerdos" data-id="${esc(a.id)}">Editar</button></div></div>`).join('')
@@ -368,10 +470,11 @@ const views = {
   }
 };
 
-function route() { const h = location.hash.slice(1); return views[h] ? h : 'resumen'; }
+function route() { const h = location.hash.slice(1).split('/')[0]; return views[h] ? h : 'resumen'; }
 function render() {
   const r = route();
-  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + r));
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + (r === 'cuenta' ? 'clientes' : r)));
+  document.body.classList.toggle('en-cuenta', r === 'cuenta');
   $('#bizName').textContent = S.ajustes.negocio || 'Mi negocio';
   const focus = document.activeElement?.id, pos = document.activeElement?.selectionStart;
   renderRecordatorio();
@@ -517,6 +620,8 @@ document.addEventListener('click', e => {
   const n = e.target.closest('[data-new]'), ed = e.target.closest('[data-edit]'), ch = e.target.closest('[data-chart]'), id = e.target.id;
   if (n) { const p = {}; if (n.dataset.cliente) p.clienteId = n.dataset.cliente; if (n.dataset.moneda) p.moneda = n.dataset.moneda; openForm(KIND_OF[n.dataset.new], null, p); }
   else if (ed) openForm(ed.dataset.edit, ed.dataset.id);
+  else if (e.target.closest('[data-cuenta]')) location.hash = 'cuenta/' + e.target.closest('[data-cuenta]').dataset.cuenta;
+  else if (e.target.closest('[data-pdf]')) compartirCuenta(e.target.closest('[data-pdf]').dataset.pdf);
   else if (ch) { chartCur = ch.dataset.chart; render(); }
   else if (id === 'cancel') close();
   else if (id === 'borrar') borrar();
